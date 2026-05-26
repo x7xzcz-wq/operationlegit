@@ -1,0 +1,632 @@
+run_on_actor(getactors()[1], [==[
+    local rs = game:GetService("ReplicatedStorage")
+    local input = game:GetService("UserInputService")
+    local world = game:GetService("Workspace")
+    local players = game:GetService("Players")
+    local runService = game:GetService("RunService")
+    local coreGui = game:GetService("CoreGui")
+    local userInput = game:GetService("UserInputService")
+    
+    local localPlayer = players.LocalPlayer
+    local camera = world.CurrentCamera
+    local mouse = localPlayer:GetMouse()
+    
+    -- CONFIGURATION
+    local config = {
+        -- Triggerbot
+        triggerbotEnabled = true,
+        triggerReactionTime = 50,
+        triggerFOV = 10,
+        triggerWallCheck = true,
+        triggerKey = Enum.UserInputType.MouseButton2, -- Right click to trigger
+        
+        -- ESP
+        espEnabled = true,
+        espBoxes = false,
+        espSkeleton = true,
+        espTracers = true,
+        espTeamCheck = true,
+        espWallCheck = true,
+        espColor = Color3.fromRGB(255, 0, 0),
+        espBehindWallColor = Color3.fromRGB(255, 165, 0),
+        espVisibleColor = Color3.fromRGB(0, 255, 0),
+        espTeamColor = Color3.fromRGB(0, 100, 255), -- Blue for teammates
+        
+        -- Team Settings
+        teamCheckMode = "teamObject", -- "teamObject" or "name" or "custom"
+    }
+    
+    -- Skeleton connections (which parts connect to which)
+    local skeletonConnections = {
+        {"head", "torso"},
+        {"torso", "shoulder1"},
+        {"torso", "shoulder2"},
+        {"shoulder1", "arm1"},
+        {"shoulder2", "arm2"},
+        {"torso", "hip1"},
+        {"torso", "hip2"},
+        {"hip1", "leg1"},
+        {"hip2", "leg2"},
+    }
+    
+    local customParts = {
+        "head", "torso",
+        "shoulder1", "shoulder2", 
+        "arm1", "arm2",
+        "hip1", "hip2",
+        "leg1", "leg2"
+    }
+    
+    -- State
+    local guiVisible = true
+    local espObjects = {}
+    local triggerCircle = nil
+    local lastTriggerTime = 0
+    local holdingTriggerKey = false
+    
+    -- TEAMCHECK FUNCTION
+    local function isTeammate(viewmodel)
+        if not config.espTeamCheck then return false end
+        
+        -- Method 1: Check if viewmodel has team property or parent
+        local success, result = pcall(function()
+            -- Try to get player from viewmodel
+            local vmPlayer = viewmodel:FindFirstChild("Player")
+            if vmPlayer and vmPlayer:IsA("ObjectValue") and vmPlayer.Value then
+                return vmPlayer.Value == localPlayer or vmPlayer.Value.Team == localPlayer.Team
+            end
+            
+            -- Check team object directly
+            local teamObj = viewmodel:FindFirstChild("Team")
+            if teamObj then
+                local playerTeam = localPlayer.Team and localPlayer.Team.Name or "None"
+                return teamObj.Value == playerTeam or teamObj.Value == localPlayer.Team
+            end
+            
+            -- Check name pattern (common in some games)
+            local vmName = viewmodel.Name
+            if vmName:find("Friendly") or vmName:find("Ally") then
+                return true
+            end
+            
+            -- Check if viewmodel color matches team color
+            local torso = viewmodel:FindFirstChild("torso")
+            if torso then
+                local playerTeamColor = localPlayer.Team and localPlayer.Team.TeamColor.Color
+                if playerTeamColor and torso:IsA("BasePart") then
+                    local colorDiff = (torso.Color - playerTeamColor).Magnitude
+                    if colorDiff < 0.1 then
+                        return true
+                    end
+                end
+            end
+            
+            return false
+        end)
+        
+        return success and result or false
+    end
+    
+    -- WALLCHECK FUNCTION
+    local function isVisible(targetPart)
+        if not targetPart then return false end
+        
+        local origin = camera.CFrame.Position
+        local direction = (targetPart.Position - origin)
+        local distance = direction.Magnitude
+        direction = direction.Unit * distance
+        
+        local raycastParams = RaycastParams.new()
+        local ignoreList = {localPlayer.Character, camera}
+        if targetPart.Parent then
+            table.insert(ignoreList, targetPart.Parent)
+        end
+        raycastParams.FilterDescendantsInstances = ignoreList
+        raycastParams.FilterType = Enum.RaycastFilterType.Blacklist
+        raycastParams.IgnoreWater = true
+        
+        local result = world:Raycast(origin, direction, raycastParams)
+        
+        if result then
+            local hitDistance = (result.Position - origin).Magnitude
+            local targetDistance = (targetPart.Position - origin).Magnitude
+            return math.abs(hitDistance - targetDistance) < 2
+        end
+        
+        return true
+    end
+    
+    -- GUI Creation
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "TriggerbotGUI"
+    screenGui.ResetOnSpawn = false
+    screenGui.Parent = coreGui
+    
+    local mainFrame = Instance.new("Frame")
+    mainFrame.Name = "MainFrame"
+    mainFrame.Size = UDim2.new(0, 300, 0, 400)
+    mainFrame.Position = UDim2.new(0, 50, 0, 50)
+    mainFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    mainFrame.BorderSizePixel = 0
+    mainFrame.Active = true
+    mainFrame.Draggable = true
+    mainFrame.Parent = screenGui
+    
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 8)
+    corner.Parent = mainFrame
+    
+    local title = Instance.new("TextLabel")
+    title.Name = "Title"
+    title.Size = UDim2.new(1, 0, 0, 35)
+    title.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+    title.Text = "Triggerbot + Skeleton ESP"
+    title.TextColor3 = Color3.fromRGB(255, 255, 255)
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 14
+    title.Parent = mainFrame
+    
+    local titleCorner = Instance.new("UICorner")
+    titleCorner.CornerRadius = UDim.new(0, 8)
+    titleCorner.Parent = title
+    
+    local scrollFrame = Instance.new("ScrollingFrame")
+    scrollFrame.Name = "Scroll"
+    scrollFrame.Size = UDim2.new(1, -10, 1, -45)
+    scrollFrame.Position = UDim2.new(0, 5, 0, 40)
+    scrollFrame.BackgroundTransparency = 1
+    scrollFrame.ScrollBarThickness = 4
+    scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 500)
+    scrollFrame.Parent = mainFrame
+    
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 5)
+    layout.Parent = scrollFrame
+    
+    -- GUI Helpers
+    local function createToggle(name, defaultValue, callback)
+        local frame = Instance.new("Frame")
+        frame.Size = UDim2.new(1, -10, 0, 35)
+        frame.BackgroundTransparency = 1
+        frame.Parent = scrollFrame
+        
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(0.65, 0, 1, 0)
+        label.BackgroundTransparency = 1
+        label.Text = name
+        label.TextColor3 = Color3.fromRGB(255, 255, 255)
+        label.Font = Enum.Font.Gotham
+        label.TextSize = 12
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Parent = frame
+        
+        local button = Instance.new("TextButton")
+        button.Size = UDim2.new(0.3, 0, 0.7, 0)
+        button.Position = UDim2.new(0.68, 0, 0.15, 0)
+        button.BackgroundColor3 = defaultValue and Color3.fromRGB(0, 200, 100) or Color3.fromRGB(200, 50, 50)
+        button.Text = defaultValue and "ON" or "OFF"
+        button.TextColor3 = Color3.fromRGB(255, 255, 255)
+        button.Font = Enum.Font.GothamBold
+        button.TextSize = 11
+        button.Parent = frame
+        
+        local btnCorner = Instance.new("UICorner")
+        btnCorner.CornerRadius = UDim.new(0, 6)
+        btnCorner.Parent = button
+        
+        local enabled = defaultValue
+        button.MouseButton1Click:Connect(function()
+            enabled = not enabled
+            button.BackgroundColor3 = enabled and Color3.fromRGB(0, 200, 100) or Color3.fromRGB(200, 50, 50)
+            button.Text = enabled and "ON" or "OFF"
+            callback(enabled)
+        end)
+        
+        return frame
+    end
+    
+    local function createSlider(name, min, max, default, callback, suffix)
+        local frame = Instance.new("Frame")
+        frame.Size = UDim2.new(1, -10, 0, 50)
+        frame.BackgroundTransparency = 1
+        frame.Parent = scrollFrame
+        
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, 0, 0, 20)
+        label.BackgroundTransparency = 1
+        label.Text = name .. ": " .. default .. (suffix or "")
+        label.TextColor3 = Color3.fromRGB(255, 255, 255)
+        label.Font = Enum.Font.Gotham
+        label.TextSize = 12
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Parent = frame
+        
+        local sliderFrame = Instance.new("Frame")
+        sliderFrame.Size = UDim2.new(1, 0, 0, 12)
+        sliderFrame.Position = UDim2.new(0, 0, 0.55, 0)
+        sliderFrame.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+        sliderFrame.BorderSizePixel = 0
+        sliderFrame.Parent = frame
+        
+        local sliderCorner = Instance.new("UICorner")
+        sliderCorner.CornerRadius = UDim.new(0, 6)
+        sliderCorner.Parent = sliderFrame
+        
+        local fill = Instance.new("Frame")
+        fill.Size = UDim2.new((default - min) / (max - min), 0, 1, 0)
+        fill.BackgroundColor3 = Color3.fromRGB(0, 150, 255)
+        fill.BorderSizePixel = 0
+        fill.Parent = sliderFrame
+        
+        local fillCorner = Instance.new("UICorner")
+        fillCorner.CornerRadius = UDim.new(0, 6)
+        fillCorner.Parent = fill
+        
+        local dragging = false
+        
+        local function updateSlider(input)
+            local pos = math.clamp((input.Position.X - sliderFrame.AbsolutePosition.X) / sliderFrame.AbsoluteSize.X, 0, 1)
+            fill.Size = UDim2.new(pos, 0, 1, 0)
+            local value = math.floor(min + (pos * (max - min)))
+            label.Text = name .. ": " .. value .. (suffix or "")
+            callback(value)
+        end
+        
+        sliderFrame.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                dragging = true
+                updateSlider(input)
+            end
+        end)
+        
+        userInput.InputChanged:Connect(function(input)
+            if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+                updateSlider(input)
+            end
+        end)
+        
+        userInput.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                dragging = false
+            end
+        end)
+        
+        return frame
+    end
+    
+    local function createSection(text)
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, -10, 0, 28)
+        label.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+        label.Text = "  " .. text
+        label.TextColor3 = Color3.fromRGB(255, 255, 255)
+        label.Font = Enum.Font.GothamBold
+        label.TextSize = 13
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Parent = scrollFrame
+        
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 4)
+        corner.Parent = label
+    end
+    
+    -- Build GUI
+    createSection("Triggerbot Settings")
+    
+    createToggle("Triggerbot Enabled", config.triggerbotEnabled, function(v)
+        config.triggerbotEnabled = v
+    end)
+    
+    createToggle("Trigger Wallcheck", config.triggerWallCheck, function(v)
+        config.triggerWallCheck = v
+    end)
+    
+    createSlider("Reaction Time", 0, 500, config.triggerReactionTime, function(v)
+        config.triggerReactionTime = v
+    end, "ms")
+    
+    createSlider("Trigger FOV", 1, 50, config.triggerFOV, function(v)
+        config.triggerFOV = v
+    end, "px")
+    
+    createSection("ESP Settings")
+    
+    createToggle("ESP Enabled", config.espEnabled, function(v)
+        config.espEnabled = v
+    end)
+    
+    createToggle("Skeleton ESP", config.espSkeleton, function(v)
+        config.espSkeleton = v
+    end)
+    
+    createToggle("Boxes", config.espBoxes, function(v)
+        config.espBoxes = v
+    end)
+    
+    createToggle("Tracers", config.espTracers, function(v)
+        config.espTracers = v
+    end)
+    
+    createToggle("Team Check", config.espTeamCheck, function(v)
+        config.espTeamCheck = v
+    end)
+    
+    createToggle("Wallcheck Colors", config.espWallCheck, function(v)
+        config.espWallCheck = v
+    end)
+    
+    -- Insert toggle
+    userInput.InputBegan:Connect(function(key)
+        if key.KeyCode == Enum.KeyCode.Insert then
+            guiVisible = not guiVisible
+            mainFrame.Visible = guiVisible
+        end
+    end)
+    
+    -- Input handling for triggerbot
+    userInput.InputBegan:Connect(function(input)
+        if input.UserInputType == config.triggerKey then
+            holdingTriggerKey = true
+        end
+    end)
+    
+    userInput.InputEnded:Connect(function(input)
+        if input.UserInputType == config.triggerKey then
+            holdingTriggerKey = false
+        end
+    end)
+    
+    -- Drawing Functions
+    local function createESP()
+        local drawings = {
+            box = Drawing.new("Square"),
+            boxOutline = Drawing.new("Square"),
+            tracer = Drawing.new("Line"),
+            tracerOutline = Drawing.new("Line"),
+            -- Skeleton lines (9 connections = 9 lines + 9 outlines)
+        }
+        
+        for i = 1, #skeletonConnections do
+            drawings["skel_" .. i] = Drawing.new("Line")
+            drawings["skel_" .. i .. "_out"] = Drawing.new("Line")
+        end
+        
+        return drawings
+    end
+    
+    local function updateESP(vm, drawings)
+        if not vm or not vm.Parent then
+            for _, d in pairs(drawings) do 
+                if d then d.Visible = false end 
+            end
+            return
+        end
+        
+        local torso = vm:FindFirstChild("torso")
+        local head = vm:FindFirstChild("head")
+        
+        if not torso or torso.Transparency == 1 then
+            for _, d in pairs(drawings) do 
+                if d then d.Visible = false end 
+            end
+            return
+        end
+        
+        -- Team check
+        local isTeam = isTeammate(vm)
+        if config.espTeamCheck and isTeam then
+            for _, d in pairs(drawings) do 
+                if d then d.Visible = false end 
+            end
+            return
+        end
+        
+        -- Determine colors
+        local headVisible = head and isVisible(head)
+        local color
+        if isTeam then
+            color = config.espTeamColor
+        elseif config.espWallCheck then
+            color = headVisible and config.espVisibleColor or config.espBehindWallColor
+        else
+            color = config.espColor
+        end
+        
+        local pos, onScreen = camera:WorldToViewportPoint(torso.Position)
+        local headPos = head and camera:WorldToViewportPoint(head.Position)
+        local legPos = camera:WorldToViewportPoint(torso.Position - Vector3.new(0, 3, 0))
+        
+        if onScreen then
+            local height = math.abs((headPos and headPos.Y or pos.Y) - legPos.Y)
+            local width = height * 0.6
+            
+            -- Box ESP
+            if config.espBoxes then
+                drawings.boxOutline.Visible = true
+                drawings.boxOutline.Size = Vector2.new(width + 2, height + 2)
+                drawings.boxOutline.Position = Vector2.new(pos.X - width/2 - 1, pos.Y - height/2 - 1)
+                drawings.boxOutline.Color = Color3.fromRGB(0, 0, 0)
+                drawings.boxOutline.Thickness = 1
+                
+                drawings.box.Visible = true
+                drawings.box.Size = Vector2.new(width, height)
+                drawings.box.Position = Vector2.new(pos.X - width/2, pos.Y - height/2)
+                drawings.box.Color = color
+                drawings.box.Thickness = 1
+                drawings.box.Filled = false
+            else
+                drawings.box.Visible = false
+                drawings.boxOutline.Visible = false
+            end
+            
+            -- Tracer ESP
+            if config.espTracers then
+                local screenBottom = Vector2.new(camera.ViewportSize.X/2, camera.ViewportSize.Y)
+                drawings.tracerOutline.Visible = true
+                drawings.tracerOutline.From = screenBottom
+                drawings.tracerOutline.To = Vector2.new(pos.X, pos.Y + height/2)
+                drawings.tracerOutline.Color = Color3.fromRGB(0, 0, 0)
+                drawings.tracerOutline.Thickness = 2
+                
+                drawings.tracer.Visible = true
+                drawings.tracer.From = screenBottom
+                drawings.tracer.To = Vector2.new(pos.X, pos.Y + height/2)
+                drawings.tracer.Color = color
+                drawings.tracer.Thickness = 1
+            else
+                drawings.tracer.Visible = false
+                drawings.tracerOutline.Visible = false
+            end
+            
+            -- Skeleton ESP
+            if config.espSkeleton then
+                for i, connection in ipairs(skeletonConnections) do
+                    local part1 = vm:FindFirstChild(connection[1])
+                    local part2 = vm:FindFirstChild(connection[2])
+                    
+                    if part1 and part2 then
+                        local p1 = camera:WorldToViewportPoint(part1.Position)
+                        local p2 = camera:WorldToViewportPoint(part2.Position)
+                        
+                        local skelLine = drawings["skel_" .. i]
+                        local skelOut = drawings["skel_" .. i .. "_out"]
+                        
+                        if p1.Z > 0 and p2.Z > 0 then -- Both in front of camera
+                            skelOut.Visible = true
+                            skelOut.From = Vector2.new(p1.X, p1.Y)
+                            skelOut.To = Vector2.new(p2.X, p2.Y)
+                            skelOut.Color = Color3.fromRGB(0, 0, 0)
+                            skelOut.Thickness = 2
+                            
+                            skelLine.Visible = true
+                            skelLine.From = Vector2.new(p1.X, p1.Y)
+                            skelLine.To = Vector2.new(p2.X, p2.Y)
+                            skelLine.Color = color
+                            skelLine.Thickness = 1
+                        else
+                            skelLine.Visible = false
+                            skelOut.Visible = false
+                        end
+                    else
+                        drawings["skel_" .. i].Visible = false
+                        drawings["skel_" .. i .. "_out"].Visible = false
+                    end
+                end
+            else
+                for i = 1, #skeletonConnections do
+                    drawings["skel_" .. i].Visible = false
+                    drawings["skel_" .. i .. "_out"].Visible = false
+                end
+            end
+        else
+            for _, d in pairs(drawings) do 
+                if d then d.Visible = false end 
+            end
+        end
+    end
+    
+    -- Triggerbot Functions
+    local function getTriggerTarget()
+        local screenCenter = Vector2.new(camera.ViewportSize.X/2, camera.ViewportSize.Y/2)
+        local viewmodels = world:FindFirstChild("Viewmodels")
+        if not viewmodels then return nil end
+        
+        for _, vm in ipairs(viewmodels:GetChildren()) do
+            if vm.Name == "LocalViewmodel" then continue end
+            if vm.Name ~= "Viewmodel" then continue end
+            
+            local torso = vm:FindFirstChild("torso")
+            if torso and torso.Transparency == 1 then continue end
+            
+            -- Skip teammates
+            if config.espTeamCheck and isTeammate(vm) then continue end
+            
+            for _, partName in ipairs(customParts) do
+                local part = vm:FindFirstChild(partName)
+                if part then
+                    local screenPos, onScreen = camera:WorldToViewportPoint(part.Position)
+                    if onScreen then
+                        local dist = (Vector2.new(screenPos.X, screenPos.Y) - screenCenter).Magnitude
+                        if dist <= config.triggerFOV then
+                            if not config.triggerWallCheck or isVisible(part) then
+                                return part
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+    
+    local function triggerShoot()
+        local currentTime = tick() * 1000
+        if currentTime - lastTriggerTime < config.triggerReactionTime then return end
+        
+        local target = getTriggerTarget()
+        if target then
+            lastTriggerTime = currentTime
+            mouse1press()
+            task.wait(0.05)
+            mouse1release()
+        end
+    end
+    
+    -- FOV Circle
+    local function updateCircles()
+        if not triggerCircle then
+            triggerCircle = Drawing.new("Circle")
+            triggerCircle.Thickness = 2
+            triggerCircle.NumSides = 64
+            triggerCircle.Filled = false
+        end
+        
+        local center = Vector2.new(camera.ViewportSize.X/2, camera.ViewportSize.Y/2)
+        triggerCircle.Visible = config.triggerbotEnabled and holdingTriggerKey
+        triggerCircle.Radius = config.triggerFOV
+        triggerCircle.Position = center
+        triggerCircle.Color = config.triggerWallCheck and Color3.fromRGB(255, 255, 100) or Color3.fromRGB(255, 100, 100)
+    end
+    
+    -- Main Loop
+    runService.RenderStepped:Connect(function()
+        -- ESP
+        if config.espEnabled then
+            local viewmodels = world:FindFirstChild("Viewmodels")
+            if viewmodels then
+                for vm, drawings in pairs(espObjects) do
+                    if not vm.Parent or not viewmodels:IsAncestorOf(vm) then
+                        for _, d in pairs(drawings) do 
+                            if d then d:Remove() end 
+                        end
+                        espObjects[vm] = nil
+                    end
+                end
+                
+                for _, vm in ipairs(viewmodels:GetChildren()) do
+                    if vm.Name ~= "LocalViewmodel" and vm.Name == "Viewmodel" then
+                        if not espObjects[vm] then
+                            espObjects[vm] = createESP()
+                        end
+                        updateESP(vm, espObjects[vm])
+                    end
+                end
+            end
+        else
+            for _, drawings in pairs(espObjects) do
+                for _, d in pairs(drawings) do 
+                    if d then d.Visible = false end 
+                end
+            end
+        end
+        
+        -- Triggerbot (only when holding right click)
+        if config.triggerbotEnabled and holdingTriggerKey then
+            triggerShoot()
+        end
+        
+        updateCircles()
+    end)
+    
+    print("Loaded! Press INSERT for GUI | Hold Right Click for Triggerbot")
+]==])
